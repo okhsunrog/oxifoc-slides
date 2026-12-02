@@ -1,6 +1,7 @@
 import { execSync } from "node:child_process";
 
 import { defineConfig, type Plugin } from "vite-plus";
+import { interloquarium } from "./server/interloquarium";
 
 const WASM_BUILD = "wasm-pack build wasm --target web --release";
 
@@ -52,7 +53,10 @@ export default defineConfig({
       },
     },
   },
-  plugins: [wasmHotRebuild()],
+  plugins: [
+    wasmHotRebuild(),
+    interloquarium(),
+  ],
   server: {
     watch: {
       ignored: ["**/wasm/target/**"],

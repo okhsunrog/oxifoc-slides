@@ -37,7 +37,7 @@ export class StripChart {
     this.extent = minExtent;
   }
 
-  draw(history: Sample[], now: number, window: number) {
+  draw(history: Sample[], now: number, window: number, baselineExtent = this.minExtent) {
     const width = this.canvas.clientWidth;
     const height = this.canvas.clientHeight;
     if (!width || !height) return;
@@ -55,8 +55,13 @@ export class StripChart {
       }
     }
     // Grow at once, shrink only when the signal is well inside the range.
-    const wanted = niceCeil(Math.max(this.minExtent, peak * 1.1));
-    if (wanted > this.extent || wanted < this.extent / 2.5) this.extent = wanted;
+    const wanted = peak * 1.1 <= baselineExtent ? baselineExtent : niceCeil(peak * 1.1);
+    if (
+      (baselineExtent !== this.minExtent && wanted === baselineExtent) ||
+      wanted > this.extent ||
+      wanted < this.extent / 2.5
+    )
+      this.extent = wanted;
 
     const c = this.context;
     c.setTransform(dpr, 0, 0, dpr, 0, 0);

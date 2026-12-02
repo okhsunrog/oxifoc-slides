@@ -4,3 +4,5 @@ dist
 *.local
 wasm/target
 wasm/pkg
+
+/presentation.json

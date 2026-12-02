@@ -3,13 +3,26 @@ import * as T from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useTemplateRef, watch } from "vue";
 
+import MotorPoseControls from "./MotorPoseControls.vue";
+import {
+  demoFov,
+  slidePoses,
+  storageKey,
+  readPose,
+  type PoseSlide,
+  type MotorPose,
+} from "../lib/motorPose";
 import { StripChart, renderScale } from "../lib/chart";
 import { FocSim, type Sample, initSim, unpack } from "../lib/foc";
 import { createMotor } from "../lib/motor3d";
 
 const CHART_WINDOW_S = 3.5;
 const DEMO_TIME_SCALE = 0.35;
-const BACKGROUND_TIME_SCALE = 0.035;
+const SPEED_LOOP_TIME_SCALE = 1 / 12;
+const SPEED_LOOP_ROTOR_DIVISOR = 24;
+const AMBIENT_MODEL_RPM = 700;
+const AMBIENT_VISIBLE_RPM = 2;
+const AMBIENT_FRAME_MS = 1000 / 20;
 const COMMAND_TIMES = [0, 0.35, 1.5, 2.6, CHART_WINDOW_S];
 const VELOCITY_RPM = [700, 1700, 1700, 700];
 const VELOCITY_LOAD_NM = [0, 0, 0.2, 0];
@@ -17,18 +30,69 @@ const CURRENT_IQ = [2, 5, -4, 2];
 const CURRENT_LOAD_NM = 0.05;
 /** Aim for about this many points per chart window. */
 const CHART_POINTS = 800;
+const PHASE_WINDOW_S = 0.018;
+const PHASE_DECIMATION = 5;
 const CHART_INTERVAL_MS = 1000 / 30;
 
-const props = defineProps<{ demo: boolean; step: number; staticFrame: boolean }>();
+const props = defineProps<{
+  demo: boolean;
+  linkLost: boolean;
+  editing: boolean;
+  slideNo: number;
+  poseSlides: PoseSlide[];
+  demoNo?: number;
+  step: number;
+  staticFrame: boolean;
+}>();
 const interior = computed(() => props.demo && props.step >= 1);
 const showCharts = computed(() => props.demo && props.step >= 2);
-const currentMode = computed(() => props.demo && props.step >= 3);
+const currentMode = computed(() => props.demo && props.step === 3);
+const sensorless = computed(() => props.demo && props.step >= 4);
+const speedLoop = computed(() => props.demo && props.step === 2);
+const speedCue = ref("");
 const stageTitle = computed(() =>
-  currentMode.value ? "Current Control" : showCharts.value ? "Velocity Control" : "Flipsky 5065",
+  sensorless.value
+    ? "Без датчиков Холла"
+    : currentMode.value
+      ? "Контур тока"
+      : showCharts.value
+        ? "Контур скорости"
+        : "Flipsky 5065",
 );
 const failed = ref("");
+const editorSlot = ref("text");
+const overrides = ref<Record<string, MotorPose>>({});
+const selectedSlide = computed(
+  () =>
+    props.poseSlides.find((slide) =>
+      props.editing ? slide.id === editorSlot.value : slide.no === props.slideNo,
+    ) ?? props.poseSlides[0],
+);
+const slot = computed(() => selectedSlide.value?.id ?? "text");
+const defaults = computed(() => selectedSlide.value?.defaults ?? slidePoses.text);
+const pose = computed({
+  get: () => overrides.value[slot.value] ?? defaults.value,
+  set: (p: MotorPose) => {
+    overrides.value[slot.value] = p;
+    const json = JSON.stringify(p);
+    try {
+      localStorage.setItem(storageKey(slot.value), json);
+    } catch {
+      /* Links still work. */
+    }
+    const url = new URL(location.href);
+    if (url.searchParams.has("pose")) {
+      url.searchParams.set("pose", json);
+      url.searchParams.set("slot", slot.value);
+      window.history.replaceState(window.history.state, "", url);
+    }
+  },
+});
+let previewMotion = false;
 
 const now = shallowRef<Sample>();
+const speedReadout = shallowRef<Sample>();
+const readout = computed(() => (speedLoop.value ? speedReadout.value : now.value));
 const focHz = ref(0);
 const history: Sample[] = [];
 
@@ -57,6 +121,23 @@ let cleanup = () => {};
 
 onMounted(async () => {
   const host = viewport.value!;
+  const params = new URL(location.href).searchParams;
+  const playTransitions = params.get("motion") === "on";
+  const requestedSlot = params.get("slot") ?? "text";
+  editorSlot.value =
+    props.poseSlides.find((slide) => slide.id === requestedSlot)?.id ??
+    props.poseSlides[0]?.id ??
+    "text";
+  for (const slide of props.poseSlides) {
+    let raw: string | null = null;
+    try {
+      raw = localStorage.getItem(storageKey(slide.id));
+    } catch {
+      /* Links still work. */
+    }
+    if (slide.id === slot.value) raw = params.get("pose") ?? raw;
+    if (raw) overrides.value[slide.id] = readPose(raw, slide.defaults);
+  }
   const charts = [
     new StripChart(
       phasesCanvas.value!,
@@ -103,14 +184,19 @@ onMounted(async () => {
     failed.value = "Нужен WebGL 2 — включите аппаратное ускорение";
     return;
   }
+  renderer.localClippingEnabled = true;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = T.PCFShadowMap;
   renderer.toneMapping = T.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.6;
+  renderer.toneMappingExposure = 1.35;
   host.appendChild(renderer.domElement);
 
   const scene = new T.Scene();
-  const camera = new T.PerspectiveCamera(31, 1, 0.1, 60);
+  const camera = new T.PerspectiveCamera(demoFov, 1, 0.1, 60);
+  const orthoCamera = new T.OrthographicCamera(-1, 1, 1, -1, 0.1, 60);
+  const towardEye = new T.Vector3();
+  const cameraOffset = new T.Vector3();
+  const referenceTan = Math.tan(T.MathUtils.degToRad(demoFov / 2));
   camera.position.set(5.6, 4.4, 9.2);
   camera.lookAt(0, 0.1, 0);
 
@@ -121,7 +207,7 @@ onMounted(async () => {
   scene.environmentIntensity = 0.85;
   room.dispose();
   pmrem.dispose();
-  scene.add(new T.HemisphereLight(0xe0edff, 0x647080, 2.1));
+  scene.add(new T.HemisphereLight(0xe0edff, 0x647080, 1.65));
   const key = new T.DirectionalLight(0xfff3e6, 3.5);
   key.position.set(-3.5, 6, 5);
   key.castShadow = true;
@@ -135,10 +221,27 @@ onMounted(async () => {
 
   const motor = createMotor();
   motor.root.rotation.z = -0.22;
+  const demoRotation = motor.root.quaternion.clone();
+  const viewRotation = camera.quaternion.clone();
+  const draftRotation = new T.Quaternion();
+  const euler = new T.Euler();
+  let assemblyMix = Number(props.demo);
+  let lens = props.demo ? demoFov : pose.value.fov;
+  let phase = 1;
+  let stage = props.demo ? "demo" : slot.value;
+  let draftStyle = pose.value.style;
+  const start = {
+    rotation: new T.Quaternion(),
+    position: new T.Vector3(),
+    scale: 1,
+    lens,
+    light: assemblyMix,
+  };
+  const destination = new T.Vector3();
   scene.add(motor.root);
   const ground = new T.Mesh(
     new T.PlaneGeometry(200, 200),
-    new T.ShadowMaterial({ color: 0x556678, opacity: 0.11 }),
+    new T.ShadowMaterial({ color: 0x556678, opacity: 0.055 }),
   );
   ground.rotation.x = -Math.PI / 2;
   ground.position.y = -1.85;
@@ -152,6 +255,14 @@ onMounted(async () => {
     sceneDirty = true;
     chartsDirty = true;
   };
+  const stopPose = watch(pose, invalidateScene);
+  const syncPose = (event: StorageEvent) => {
+    const slide = props.poseSlides.find((s) => event.key === storageKey(s.id));
+    if (!slide) return;
+    if (event.newValue) overrides.value[slide.id] = readPose(event.newValue, slide.defaults);
+    else delete overrides.value[slide.id];
+  };
+  window.addEventListener("storage", syncPose);
   renderer.domElement.addEventListener("webglcontextrestored", invalidateScene);
   const resize = () => {
     const width = host.clientWidth;
@@ -175,22 +286,43 @@ onMounted(async () => {
   const rescale = setInterval(resize, 1000);
 
   const sim = new FocSim(false);
-  sim.setTargetRpm(700);
+  sim.setTargetRpm(AMBIENT_MODEL_RPM);
   for (let i = 0; i < 3; i++) sim.advance(focHz.value, focHz.value);
   now.value = unpack(sim.sample(), history);
+  let live = now.value;
+  let lastAmbientTick = -1;
+  let holdingChart = false;
+  let recovering = false;
   let pendingSteps = 0;
   let previous: number | undefined;
   let elapsedSteps = 0;
   let command = -1;
-  let spread = 0;
+  let opening = 0;
+  let chartFraming = Number(showCharts.value);
+  const localEye = new T.Vector3();
   const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
   const commandEnds = COMMAND_TIMES.slice(1).map((seconds) => Math.round(seconds * focHz.value));
-  const decimate = Math.max(1, Math.round((CHART_WINDOW_S * focHz.value) / CHART_POINTS));
+  const trendStride = Math.max(
+    1,
+    Math.round((CHART_WINDOW_S * focHz.value) / (CHART_POINTS * PHASE_DECIMATION)),
+  );
+  const phaseHistory: Sample[] = [];
+  let displayedAngle = live?.mechAngle ?? 0;
+  let lastRotorSample = displayedAngle;
+  let angleOffset = 0;
 
   function applyCommand() {
     const nextCommand = showCharts.value ? commandEnds.findIndex((end) => elapsedSteps < end) : 0;
     if (command === nextCommand) return;
     command = nextCommand;
+    if (speedLoop.value) {
+      speedCue.value = [
+        "Исходная скорость · 700 об/мин",
+        "Поднимаем задание до 1700 об/мин",
+        "Подключаем нагрузку · 0,2 Н·м",
+        "Снимаем нагрузку и возвращаем 700 об/мин",
+      ][command]!;
+    }
     if (currentMode.value) {
       sim.setLoad(CURRENT_LOAD_NM);
       sim.setTargetIq(CURRENT_IQ[command]!);
@@ -206,28 +338,52 @@ onMounted(async () => {
     while (remaining > 0) {
       applyCommand();
       const count = Math.min(remaining, focHz.value, commandEnds[command]! - elapsedSteps);
-      now.value = unpack(sim.advance(count, decimate), history) ?? now.value;
+      const batch: Sample[] = [];
+      now.value = unpack(sim.advance(count, PHASE_DECIMATION), batch) ?? now.value;
+      for (const point of batch) {
+        if (speedLoop.value && !props.staticFrame) {
+          // Accumulate actual shaft travel before decimation can alias a full turn.
+          displayedAngle += wrap(point.mechAngle - lastRotorSample) / SPEED_LOOP_ROTOR_DIVISOR;
+          lastRotorSample = point.mechAngle;
+          angleOffset = wrap(displayedAngle - point.mechAngle);
+        }
+        phaseHistory.push(point);
+        if (Math.round((point.time * focHz.value) / PHASE_DECIMATION) % trendStride === 0)
+          history.push(point);
+      }
+      const capacity = Math.ceil((PHASE_WINDOW_S * focHz.value) / PHASE_DECIMATION) + 1;
+      if (phaseHistory.length > capacity) phaseHistory.splice(0, phaseHistory.length - capacity);
       elapsedSteps += count;
       remaining -= count;
     }
   }
 
   const stopStage = watch(
-    [() => props.demo, () => props.step],
-    () => {
-      const outline = !props.demo;
-      camera.layers.set(outline ? 1 : 0);
-      renderer.shadowMap.enabled = !outline;
-      ground.visible = !outline;
-      motor.setOpen(interior.value);
+    [() => props.demo, () => props.step, () => props.linkLost],
+    (_, previousStage) => {
+      if (previousStage?.[2] && !props.linkLost) recovering = true;
+      sim.setLinkLost(props.linkLost);
+      sim.setSensorless(sensorless.value);
+      holdingChart = false;
       elapsedSteps = 0;
       command = -1;
       history.length = 0;
+      phaseHistory.length = 0;
       pendingSteps = 0;
       previous = undefined;
-      applyCommand();
+      if (!props.linkLost) applyCommand();
+      if (props.staticFrame && props.linkLost) sim.advance(focHz.value, focHz.value);
       now.value = unpack(sim.sample(), history);
+      lastRotorSample = now.value!.mechAngle;
+      displayedAngle = lastRotorSample + angleOffset;
+      if (props.demo && !interior.value && now.value) {
+        camera.position.set(5.6, 4.4, 9.2);
+        localEye.copy(camera.position).applyAxisAngle(new T.Vector3(0, 0, 1), 0.22);
+        motor.faceLabel(Math.atan2(localEye.x, localEye.z), now.value.mechAngle);
+      }
       if (props.staticFrame && showCharts.value) advanceDemo(demoSteps);
+      speedReadout.value = now.value;
+      live = now.value;
       invalidateScene();
     },
     { immediate: true },
@@ -240,54 +396,209 @@ onMounted(async () => {
   let renderedSample: Sample | undefined;
   let chartSample: Sample | undefined;
   let renderedChartTick = -1;
+  let nextReadoutAt = 0;
   const frame = (wallTime: number) => {
     // Catch up through ordinary frame drops, but bound each WASM batch to one second.
     const wallDt = Math.min(Math.max((wallTime - (previous ?? wallTime)) / 1000, 0), 1);
     previous = wallTime;
-    const timeScale = showCharts.value ? DEMO_TIME_SCALE : BACKGROUND_TIME_SCALE;
     const chartTick = Math.floor(wallTime / CHART_INTERVAL_MS);
-    if (!props.staticFrame) pendingSteps += wallDt * timeScale * focHz.value;
-    if (props.demo || chartTick !== renderedChartTick) {
-      const steps = Math.min(focHz.value, Math.floor(pendingSteps));
-      if (steps) {
-        pendingSteps -= steps;
-        if (showCharts.value) {
-          advanceDemo(steps);
-        } else {
-          sim.advance(steps, steps + 1);
-          history.length = 0;
-          now.value = unpack(sim.sample(), history);
+    const target = interior.value ? 1 : 0;
+    const nextOpening =
+      reducedMotion.matches || props.staticFrame
+        ? target
+        : T.MathUtils.damp(opening, target, 3.8, wallDt);
+    const progress = Math.abs(nextOpening - target) < 0.002 ? target : nextOpening;
+    const nextStage = props.demo ? "demo" : slot.value;
+    const changingStage = stage !== nextStage;
+    if (changingStage) {
+      stage = nextStage;
+      phase = 0;
+      start.rotation.copy(motor.root.quaternion);
+      start.position.copy(motor.root.position);
+      start.scale = motor.root.scale.x;
+      start.lens = lens;
+      start.light = assemblyMix;
+    }
+    const moving = phase < 1;
+    if (moving) {
+      // Bound visual time per rendered frame: a shader compile or a missed frame
+      // should not jump straight past the rotation.
+      phase =
+        props.staticFrame || (reducedMotion.matches && !previewMotion && !playTransitions)
+          ? 1
+          : Math.min(1, phase + Math.min(wallDt, 0.14) / 1.7);
+      if (phase === 1) previewMotion = false;
+    }
+    const chartRunning = showCharts.value && elapsedSteps < demoSteps;
+    const ambientMotion = !reducedMotion.matches || playTransitions;
+    const ambientTick = Math.floor(wallTime / AMBIENT_FRAME_MS);
+    const boost =
+      T.MathUtils.smoothstep(phase, 0, 0.3) * (1 - T.MathUtils.smoothstep(phase, 0.7, 1));
+    // If a demo ends at high rpm, keep the background gentle while the
+    // velocity controller brings the same physical rotor back to its setpoint.
+    const ambientScale =
+      AMBIENT_VISIBLE_RPM / Math.max(AMBIENT_MODEL_RPM, Math.abs(live?.rpm ?? 0));
+    if (Math.abs(live?.rpm ?? 0) > AMBIENT_MODEL_RPM * 0.9) recovering = false;
+    const timeScale = chartRunning
+      ? speedLoop.value
+        ? SPEED_LOOP_TIME_SCALE
+        : DEMO_TIME_SCALE
+      : props.linkLost || recovering
+        ? 0.08
+        : ambientScale * (1 + boost);
+    if (
+      !props.staticFrame &&
+      !document.hidden &&
+      (chartRunning || props.linkLost || ambientMotion)
+    ) {
+      pendingSteps += wallDt * timeScale * focHz.value;
+      if (moving || chartRunning || ambientTick !== lastAmbientTick) {
+        const steps = Math.min(focHz.value, Math.floor(pendingSteps));
+        if (steps) {
+          pendingSteps -= steps;
+          if (chartRunning) {
+            advanceDemo(steps);
+            live = now.value;
+          } else {
+            if (showCharts.value && !holdingChart) {
+              sim.setLoad(0);
+              sim.setTargetRpm(AMBIENT_MODEL_RPM);
+              holdingChart = true;
+            }
+            sim.advance(steps, 0xffffffff);
+            live = unpack(sim.sample(), []);
+            if (props.linkLost) now.value = live;
+          }
         }
+        lastAmbientTick = ambientTick;
       }
     }
-    const s = now.value;
-    const desiredSpread = interior.value ? 0.9 : 0;
-    const nextSpread =
-      reducedMotion.matches || props.staticFrame || Math.abs(desiredSpread - spread) < 0.002
-        ? desiredSpread
-        : T.MathUtils.lerp(spread, desiredSpread, 1 - Math.exp(-8 * wallDt));
-    if (s && (sceneDirty || s !== renderedSample || nextSpread !== spread)) {
-      spread = nextSpread;
+    const chartTarget = Number(showCharts.value);
+    const nextFraming =
+      reducedMotion.matches || props.staticFrame
+        ? chartTarget
+        : T.MathUtils.damp(chartFraming, chartTarget, 7, wallDt);
+    const framing = Math.abs(nextFraming - chartTarget) < 0.001 ? chartTarget : nextFraming;
+    const s = live;
+    if (
+      s &&
+      (sceneDirty ||
+        s !== renderedSample ||
+        progress !== opening ||
+        framing !== chartFraming ||
+        moving)
+    ) {
+      const t = T.MathUtils.smoothstep(phase, 0, 1);
+      const p = pose.value;
+      if (!props.demo) draftStyle = p.style;
+      const rad = T.MathUtils.degToRad;
+      draftRotation
+        .setFromEuler(euler.set(rad(p.rx), rad(p.ry), rad(p.rz), "ZXY"))
+        .premultiply(viewRotation);
+      destination.set(p.x, p.y, p.z).applyQuaternion(viewRotation);
+      if (props.demo) destination.set(0, 0, 0);
+      motor.root.quaternion.slerpQuaternions(
+        start.rotation,
+        props.demo ? demoRotation : draftRotation,
+        t,
+      );
+      motor.root.position.lerpVectors(start.position, destination, t);
+      motor.root.scale.setScalar(T.MathUtils.lerp(start.scale, props.demo ? 1 : p.scale, t));
+      lens = T.MathUtils.lerp(start.lens, props.demo ? demoFov : p.fov, t);
+      assemblyMix = T.MathUtils.lerp(start.light, Number(props.demo), t);
+      const mix = T.MathUtils.smoothstep(assemblyMix, 0.32, 1);
+      host.parentElement!.style.setProperty("--stage-light", String(mix));
+      const physical = draftStyle === "solid" ? 1 : mix;
+      chartFraming = framing;
+      ground.visible = mix > 0;
+      ground.material.opacity = 0.055 * mix;
+      opening = progress;
+      const spread = 1.27 * T.MathUtils.smoothstep(opening, 0, 0.85);
+      const reveal = T.MathUtils.smoothstep(opening, 0.36, 1);
       motor.rotor.position.y = -spread;
       ground.position.y = -1.65 - spread;
+      camera.position.set(5.6, T.MathUtils.lerp(4.4, 2.2, reveal), 9.2);
+      camera.position.multiplyScalar(T.MathUtils.lerp(0.84, 0.94, framing));
+      camera.lookAt(-0.25 * framing, 0.24 - 0.72 * opening, 0);
+      // Balance lens angle and camera distance around the motor's centre plane.
+      // Its position and scale on that plane stay fixed while foreshortening changes.
+      towardEye.set(0, 0, 1).applyQuaternion(camera.quaternion);
+      const depth = cameraOffset.subVectors(camera.position, motor.root.position).dot(towardEye);
+      const halfHeight = depth * referenceTan;
+      const fov = lens;
+      const zoom = 1 - 0.16 * assemblyMix;
+      camera.zoom = orthoCamera.zoom = zoom;
+      const activeCamera = fov < 0.01 ? orthoCamera : camera;
+      if (activeCamera === orthoCamera) {
+        orthoCamera.position.copy(camera.position);
+        orthoCamera.quaternion.copy(camera.quaternion);
+        orthoCamera.top = halfHeight;
+        orthoCamera.bottom = -halfHeight;
+        orthoCamera.right = halfHeight * camera.aspect;
+        orthoCamera.left = -orthoCamera.right;
+        localEye.copy(motor.root.position).add(towardEye);
+      } else {
+        const lensDepth = halfHeight / Math.tan(rad(fov / 2));
+        camera.position.addScaledVector(towardEye, lensDepth - depth);
+        camera.fov = fov;
+        camera.near = Math.max(0.1, lensDepth - 25);
+        camera.far = Math.max(60, lensDepth + 25);
+        localEye.copy(camera.position);
+      }
+      // Pan the projection inside a fixed-size drawing buffer. Resizing the
+      // canvas between animation frames clears the last presented motor.
+      const { width, height } = renderer.domElement;
+      activeCamera.setViewOffset(
+        width,
+        height,
+        width * 0.175 * framing,
+        -height * 0.05 * framing,
+        width,
+        height,
+      );
+      motor.root.worldToLocal(localEye);
+      if (!speedLoop.value) {
+        // Return smoothly to the physical angular reference on the following view.
+        angleOffset = T.MathUtils.damp(angleOffset, 0, 4, wallDt);
+      }
       motor.update({
-        angle: s.mechAngle,
+        angle: s.mechAngle + angleOffset,
         currents: [s.ia, s.ib, s.ic],
-        cameraAzimuth: Math.atan2(camera.position.x, camera.position.z),
+        glowFullScale: speedLoop.value ? Infinity : undefined,
+        cameraAzimuth: Math.atan2(localEye.x, localEye.z),
+        reveal,
       });
-      renderer.render(scene, camera);
+      motor.drawing.render(
+        renderer,
+        scene,
+        activeCamera,
+        draftStyle,
+        physical,
+        localEye.y / localEye.length(),
+      );
       sceneDirty = false;
     }
     if (
       showCharts.value &&
       s &&
-      (chartsDirty || (s !== chartSample && chartTick !== renderedChartTick))
+      (chartsDirty || (now.value !== chartSample && chartTick !== renderedChartTick))
     ) {
       const windowEnd = history[0]!.time + CHART_WINDOW_S;
-      for (const chart of charts) chart.draw(history, windowEnd, CHART_WINDOW_S);
+      if (!speedLoop.value) charts[0]!.draw(phaseHistory, now.value!.time, PHASE_WINDOW_S);
+      charts[1]!.draw(history, windowEnd, CHART_WINDOW_S, speedLoop.value ? 15 : undefined);
+      charts[2]!.draw(history, windowEnd, CHART_WINDOW_S, speedLoop.value ? 2500 : undefined);
       chartsDirty = false;
-      chartSample = s;
+      chartSample = now.value;
     }
+    if (
+      speedLoop.value &&
+      (wallTime >= nextReadoutAt || !chartRunning) &&
+      speedReadout.value !== now.value
+    ) {
+      speedReadout.value = now.value;
+      nextReadoutAt = wallTime + 250;
+    }
+    if (speedLoop.value && !chartRunning) speedCue.value = "Опыт завершён · отклик на графиках";
     renderedChartTick = chartTick;
     renderedSample = s;
   };
@@ -296,6 +607,9 @@ onMounted(async () => {
 
   cleanup = () => {
     stopStage();
+    stopPose();
+    window.removeEventListener("storage", syncPose);
+    motor.drawing.dispose();
     document.removeEventListener("visibilitychange", resetClock);
     clearInterval(rescale);
     observer.disconnect();
@@ -314,7 +628,6 @@ onMounted(async () => {
         }
       }
     });
-    motor.disposeOutlines();
     env.dispose();
     renderer.dispose();
     renderer.domElement.remove();
@@ -330,19 +643,37 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="lab" :class="{ demo, 'show-charts': showCharts }">
-    <div ref="viewport" class="viewport" aria-hidden="true"></div>
+    <div ref="viewport" class="viewport" />
+    <MotorPoseControls
+      v-if="editing"
+      v-model="pose"
+      v-model:slot="editorSlot"
+      :slides="poseSlides"
+      :defaults="defaults"
+      :demo-no="demoNo"
+      @preview="previewMotion = true"
+    />
     <header v-if="demo">
       <h1>{{ stageTitle }}</h1>
       <p v-if="showCharts">
-        {{ currentMode ? "Задание тока Iq" : "Задание скорости и нагрузка на валу" }}
+        {{
+          sensorless
+            ? "Угол по противо-ЭДС · входы Холла отключены"
+            : currentMode
+              ? "Задание тока Iq"
+              : speedCue
+        }}
       </p>
       <p v-else>
         {{ interior ? "Статор, обмотки и ротор" : "12 зубцов статора · 14 полюсов ротора" }}
       </p>
     </header>
 
-    <div v-if="demo && failed" class="failed">{{ failed }}</div>
-    <div v-if="showCharts" class="dial">
+    <output v-if="linkLost && now" class="brake-speed"
+      >{{ fmt(now.rpm, 0) }} об/мин · модель</output
+    >
+    <div v-if="failed" class="failed">{{ failed }}</div>
+    <div v-if="showCharts && !speedLoop" class="dial">
       <svg viewBox="0 0 120 120" aria-label="Электрический угол: ротор и оценка">
         <circle cx="60" cy="60" r="50" class="ring" />
         <line
@@ -360,14 +691,14 @@ onBeforeUnmount(() => {
       </svg>
       <div class="dial-legend">
         <span class="k-true">θ ротора</span>
-        <span class="k-est">θ̂ Hall</span>
+        <span class="k-est">θ̂ {{ sensorless ? "наблюдатель" : "Холл" }}</span>
         <span class="err">Δ {{ fmt(angleError, 1) }}°</span>
       </div>
     </div>
-    <div v-show="showCharts" class="signals">
-      <section>
+    <div v-show="showCharts" class="signals" :class="{ 'speed-loop': speedLoop }">
+      <section v-show="!speedLoop">
         <h3>
-          Фазные токи <span class="key" style="--c: #168b79">A</span
+          Фазы · 18 мс <span class="key" style="--c: #168b79">A</span
           ><span class="key" style="--c: #cd8136">B</span
           ><span class="key" style="--c: #7965bd">C</span>
           <em>{{ fmt(now?.ia, 1) }} A</em>
@@ -379,7 +710,7 @@ onBeforeUnmount(() => {
           dq <span class="key" style="--c: #168b79">Iq</span
           ><span class="key" style="--c: #7965bd">Id</span>
           <span v-if="currentMode" class="key dashed">задание Iq</span>
-          <em>{{ fmt(now?.iq, 1) }} A</em>
+          <em>{{ fmt(readout?.iq, 1) }} A</em>
         </h3>
         <canvas ref="dq" />
       </section>
@@ -387,11 +718,15 @@ onBeforeUnmount(() => {
         <h3>
           Скорость <span class="key" style="--c: #426a9c">факт</span
           ><span v-if="!currentMode" class="key dashed">задание</span>
-          <em>{{ fmt(now?.rpm) }} rpm</em>
+          <em>{{ fmt(readout?.rpm) }} rpm</em>
         </h3>
         <canvas ref="speed" />
       </section>
-      <p class="window">{{ fmt(CHART_WINDOW_S, 1) }} с модельного времени</p>
+      <p class="window" v-if="speedLoop">
+        3,5 с модели · графики замедлены в 12 раз<br />Вращение вала дополнительно замедлено в 24
+        раза
+      </p>
+      <p class="window" v-else>{{ fmt(CHART_WINDOW_S, 1) }} с · ток dq и скорость</p>
     </div>
   </div>
 </template>
@@ -415,13 +750,10 @@ onBeforeUnmount(() => {
   position: absolute;
   inset: 0;
   background: radial-gradient(ellipse at 32% 45%, #fbfdff, #e9f1f8);
-  opacity: 0;
-  transition: opacity 500ms;
-}
-.lab.demo::before {
-  opacity: 1;
+  opacity: var(--stage-light, 0);
 }
 header {
+  opacity: var(--stage-light, 1);
   position: absolute;
   top: 24px;
   left: 32px;
@@ -439,39 +771,21 @@ header p {
 }
 .viewport {
   position: absolute;
-  top: 8%;
-  left: 51%;
-  width: 47%;
-  height: 84%;
-  opacity: 0.62;
-  transition:
-    left 620ms cubic-bezier(0.22, 1, 0.36, 1),
-    top 620ms cubic-bezier(0.22, 1, 0.36, 1),
-    width 620ms cubic-bezier(0.22, 1, 0.36, 1),
-    height 620ms cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 480ms ease;
-}
-.demo .viewport {
-  top: 13%;
-  left: 7%;
-  width: 86%;
-  height: 84%;
-  opacity: 1;
-}
-.show-charts .viewport {
-  left: 2%;
-  width: 61%;
-}
-@media (prefers-reduced-motion: reduce) {
-  .lab::before,
-  .viewport {
-    transition: none;
-  }
+  inset: 0;
 }
 .viewport :deep(canvas) {
   display: block;
   width: 100%;
   height: 100%;
+}
+.brake-speed {
+  position: absolute;
+  right: 35px;
+  bottom: 54px;
+  color: #b5dbeb;
+  font:
+    16px ui-monospace,
+    monospace;
 }
 .failed {
   position: absolute;
@@ -555,6 +869,12 @@ section {
   border-radius: 8px;
   background: rgb(255 255 255 / 80%);
 }
+.signals.speed-loop {
+  grid-template-rows: 1fr 1fr auto;
+}
+.speed-loop section:nth-of-type(3) {
+  grid-row: 1;
+}
 h3 {
   display: flex;
   gap: 8px;
@@ -583,6 +903,7 @@ h3 em {
   background: var(--c);
 }
 .key.dashed::before {
+  --c: #8998a4;
   background: repeating-linear-gradient(90deg, var(--c) 0 3px, transparent 3px 5px);
 }
 canvas {

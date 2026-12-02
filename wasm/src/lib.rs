@@ -54,6 +54,11 @@ impl FocSim {
         self.sim.set_load(load_nm);
     }
 
+    #[wasm_bindgen(js_name = setLinkLost)]
+    pub fn set_link_lost(&mut self, lost: bool) {
+        self.sim.set_link_lost(lost);
+    }
+
     #[wasm_bindgen(js_name = setSensorless)]
     pub fn set_sensorless(&mut self, sensorless: bool) {
         self.sim.set_source(source(sensorless));

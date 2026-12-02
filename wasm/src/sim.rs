@@ -13,7 +13,7 @@ use oxifoc_core::foc::hall_sensor::HallSensor;
 use oxifoc_core::foc::phase::{PhaseManager, PhaseProvider, PhaseSource};
 use oxifoc_core::foc::pwm::{PhasePwm, PhaseState, SvpwmModulator};
 use oxifoc_core::foc::sensors::CurrentSensor;
-use oxifoc_core::foc::trig::LibmSinCos;
+use oxifoc_core::foc::trig::FastSinCos;
 use oxifoc_core::foc::velocity::VelocityLoopConfig;
 use oxifoc_core::motor::failsafe::BRAKE_ENTRY_MAX_E_RAD_S;
 use oxifoc_core::motor::foc_driver::{CurrentLimits, DEFAULT_ACTUATION_DELAY_CYCLES};
@@ -21,7 +21,7 @@ use oxifoc_core::motor::{ControlMode, FocDriver};
 use oxifoc_core::storage::{MotorParamsConfig, RuntimeConfig};
 use oxifoc_core::virtual_motor::{MotorParams, VirtualMotor, VirtualMotorOutput};
 
-pub const FOC_HZ: u32 = 15_000;
+pub const FOC_HZ: u32 = 20_000;
 pub const DT: f32 = 1.0 / FOC_HZ as f32;
 /// Driver/hall timebase: microseconds, like the firmware's tick counter.
 const TICKS_PER_SECOND: u64 = 1_000_000;
@@ -112,7 +112,7 @@ impl CurrentSensor for PlantCurrents {
     fn set_offsets(&mut self, _offsets: (f32, f32, f32)) {}
 }
 
-type Driver = FocDriver<SimPwm, PlantCurrents, PhaseManager<HallSensor>, LibmSinCos>;
+type Driver = FocDriver<SimPwm, PlantCurrents, PhaseManager<HallSensor>, FastSinCos>;
 
 /// One decimated observation of the loop.
 #[derive(Clone, Copy, Debug, Default)]
@@ -180,6 +180,7 @@ pub struct Sim {
     out: VirtualMotorOutput,
     driver: Driver,
     foc: FocOutput,
+    command_link_lost: bool,
     last_hall: u8,
     /// Plant electrical angle before the last `motor.step` (hall edge timing).
     angle_before_step: f32,
@@ -216,7 +217,7 @@ impl Sim {
         // f405 boot: commutation tracker on the observer angle.
         phase.set_phase_tracker(100.0, 1.2);
 
-        let foc = FocController::<SvpwmModulator, LibmSinCos>::from_runtime_config(&config, VBUS);
+        let foc = FocController::<SvpwmModulator, FastSinCos>::from_runtime_config(&config, VBUS);
         let mut driver = FocDriver::new(
             foc,
             SimPwm {
@@ -239,6 +240,7 @@ impl Sim {
             out,
             driver,
             foc: FocOutput::default(),
+            command_link_lost: false,
             last_hall: out.hall_state,
             angle_before_step: out.angle_rad,
             plant_at_driver: out,
@@ -269,6 +271,21 @@ impl Sim {
             self.source = source;
             self.apply_source();
         }
+    }
+
+    /// The slide supplies the last valid command. Expiry and braking run
+    /// against the driver's own clock, limits and failsafe policy.
+    pub fn set_link_lost(&mut self, lost: bool) {
+        if self.command_link_lost == lost {
+            return;
+        }
+        self.command_link_lost = lost;
+        if !lost {
+            self.driver.failsafe_reset();
+            self.driver.set_mode(ControlMode::Stopped);
+            self.driver.acknowledge_failsafe();
+        }
+        self.driver.note_command_tick(self.now());
     }
 
     pub fn source(&self) -> AngleSource {
@@ -344,7 +361,13 @@ impl Sim {
     pub fn step(&mut self) {
         self.step += 1;
         let now = self.now();
-        if self.out.hall_state != self.last_hall {
+        if self.command_link_lost
+            && !self.driver.failsafe_latched()
+            && self.driver.deadman_expired(now)
+        {
+            self.driver.enter_failsafe();
+        }
+        if self.source == AngleSource::Hall && self.out.hall_state != self.last_hall {
             let edge = self.hall_edge_ticks();
             self.driver
                 .phase_mut()
@@ -520,6 +543,24 @@ mod tests {
     /// Target 0 parks the rotor: a controlled stop (~1.4 s from 1500 rpm at
     /// the failsafe's deceleration bound), then the parking brake. A floated
     /// bridge would leave this rotor coasting near 1500 rpm.
+    #[test]
+    fn loss_of_commands_expires_then_parks_and_can_rearm() {
+        let mut sim = Sim::new(flipsky_5065(), AngleSource::Hall);
+        sim.set_target_rpm(700.0);
+        run(&mut sim, 3.0);
+        sim.set_link_lost(true);
+        run(&mut sim, 0.149);
+        assert!(!sim.driver.failsafe_latched());
+        run(&mut sim, 0.002);
+        assert!(sim.driver.failsafe_latched());
+        run(&mut sim, 2.0);
+        assert!(sim.sample().rpm.abs() < 5.0);
+        sim.set_link_lost(false);
+        sim.set_target_rpm(700.0);
+        run(&mut sim, 3.0);
+        assert!((sim.sample().rpm - 700.0).abs() < 50.0);
+    }
+
     #[test]
     fn zero_target_parks() {
         for source in [AngleSource::Hall, AngleSource::Sensorless] {

@@ -1,6 +1,7 @@
 import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 
+import { createMotorDrawing, type DrawingPart } from "./motorDrawing";
 import { POLES, SLOTS, WINDING, toothAzimuth, toothFlux } from "./winding";
 
 /**
@@ -23,8 +24,9 @@ export interface MotorState {
   angle: number;
   /** Phase currents (A). */
   currents: readonly [number, number, number];
-  /** Camera azimuth (rad): the cut-away hides the magnets facing it. */
+  /** Camera azimuth in the motor frame (rad). */
   cameraAzimuth: number;
+  reveal: number;
   /** Tooth current (A) that renders at full glow. */
   glowFullScale?: number;
 }
@@ -50,9 +52,12 @@ export function createMotor() {
   const copper = metal(0xbc6639, 0.32, 0.65);
   const insulation = metal(0x775044, 0.62, 0.15);
   const matte = (color: number) => metal(color, 0.7, 0.1);
-  const outlineParts: T.Mesh[] = [];
-
-  function mesh(geometry: T.BufferGeometry, material: T.Material, parent: T.Object3D, y = 0) {
+  function mesh<G extends T.BufferGeometry>(
+    geometry: G,
+    material: T.Material,
+    parent: T.Object3D,
+    y = 0,
+  ) {
     const m = new T.Mesh(geometry, material);
     m.position.y = y;
     m.castShadow = true;
@@ -108,7 +113,7 @@ export function createMotor() {
   const can = black.clone();
   can.bumpMap = createMachiningFinish(64);
   can.bumpScale = 0.003;
-  const shell = mesh(
+  const housing = mesh(
     revolved([
       [0.977, -1.22],
       [1.012, -1.22],
@@ -122,7 +127,7 @@ export function createMotor() {
     can,
     bell,
   );
-  const rearCover = mesh(
+  mesh(
     revolved([
       [0, -1.36],
       [0.914, -1.36],
@@ -140,14 +145,17 @@ export function createMotor() {
   cylinder(0.31, 0.16, steel, bell, -1.12);
   ring(0.975, 0.88, 0.08, iron, bell, -1.13);
   const label = createLabel(bell);
-  outlineParts.push(shell, rearCover);
+  // Slide a plane through the can to leave a continuous back wall behind the magnets.
+  const cutPlane = new T.Plane();
+  can.clippingPlanes = label.material.clippingPlanes = [cutPlane];
+  can.clipShadows = true;
 
   // ── Shaft and bearing ─────────────────────────────────────────────────
   // Outer race stays in the flange; inner race turns with the shaft.
   ring(0.344, 0.273, 0.065, steel, stator, 1.29);
   ring(0.277, 0.197, 0.026, edge, stator, 1.296);
   ring(0.211, 0.165, 0.045, steel, rotor, 1.31);
-  const shaft = mesh(
+  mesh(
     revolved([
       [0, -1.29],
       [0.158, -1.29],
@@ -168,10 +176,9 @@ export function createMotor() {
   clip.rotation.x = Math.PI / 2;
   const keyway = mesh(new T.BoxGeometry(0.065, 0.63, 0.012), edge, rotor, 1.83);
   keyway.position.z = 0.166;
-  outlineParts.push(shaft, keyway);
 
   // ── Fixed flange, cable exit, leads ───────────────────────────────────
-  outlineParts.push(ring(1.023, 0.35, 0.36, black, stator, 1.16, true));
+  ring(1.023, 0.35, 0.36, black, stator, 1.16, true);
   ring(0.355, 0.18, 0.12, iron, stator, 1.23);
   ring(1.014, 0.956, 0.027, edge, stator, 0.969);
   const grommet = cylinder(0.168, 0.34, matte(0x141b21), stator, 1.1);
@@ -188,12 +195,7 @@ export function createMotor() {
       new T.Vector3(2.56 + i * 0.08, 0.48, 0.12 + i * 0.22),
     ];
     const end = points[3]!;
-    const lead = mesh(
-      new T.TubeGeometry(new T.CatmullRomCurve3(points), 32, 0.046, 10, false),
-      cable,
-      stator,
-    );
-    if (i === 1) outlineParts.push(lead);
+    mesh(new T.TubeGeometry(new T.CatmullRomCurve3(points), 32, 0.046, 10, false), cable, stator);
     const connector = cylinder(0.06, 0.24, metal(color, 0.7, 0), stator, 0);
     connector.position.copy(end);
     connector.rotation.z = Math.PI / 2;
@@ -219,63 +221,68 @@ export function createMotor() {
   for (const y of [-0.75, 0.85]) ring(0.42, 0.19, 0.035, insulation, stator, y);
   ring(0.29, 0.18, 0.2, black, stator, 0.96);
   const coilGeometry = createCoil();
-  const coilMaterials = WINDING.map(() => copper.clone());
+  const toothMaterials = WINDING.map(() => laminatedIron.clone());
   const toothGeometry = createTooth();
   for (let k = 0; k < SLOTS; k++) {
     const tooth = new T.Group();
     tooth.rotation.y = toothAzimuth(k);
     stator.add(tooth);
-    mesh(toothGeometry, laminatedIron, tooth);
-    mesh(coilGeometry, coilMaterials[k]!, tooth);
+    mesh(toothGeometry, toothMaterials[k]!, tooth);
+    mesh(coilGeometry, copper, tooth);
   }
 
   // ── Rotor: 14 magnets, N at even indices (electrical 0 at θm = 0) ────
-  const magnets: T.Mesh[] = [];
+  const magnets: T.Mesh<T.BufferGeometry, T.MeshStandardMaterial>[] = [];
   const magnetShape = createMagnet();
-  const magnetMaterials = [metal(MAGNET_NORTH, 0.38, 0.4), metal(MAGNET_SOUTH, 0.38, 0.4)];
+
   for (let i = 0; i < POLES; i++) {
     const a = (i / POLES) * TAU;
-    const magnet = mesh(magnetShape, magnetMaterials[i % 2]!, bell);
+    const material = metal(i % 2 === 0 ? MAGNET_NORTH : MAGNET_SOUTH, 0.38, 0.4);
+    material.transparent = true;
+    const magnet = new T.Mesh(magnetShape, material);
+    magnet.receiveShadow = true;
+    bell.add(magnet);
     magnet.rotation.y = a;
     magnet.userData.azimuth = a;
     magnets.push(magnet);
   }
 
-  const outlineMaterial = new T.LineBasicMaterial({ color: 0x70caff, toneMapped: false });
-  const outlines = new Map<T.BufferGeometry, T.EdgesGeometry>();
-  for (const mesh of [...outlineParts, ...magnets]) {
-    const edges = outlines.get(mesh.geometry) ?? new T.EdgesGeometry(mesh.geometry, 18);
-    outlines.set(mesh.geometry, edges);
-    const lines = new T.LineSegments(edges, outlineMaterial);
-    lines.layers.set(1);
-    mesh.add(lines);
-  }
-
-  let open = false;
+  const drawing = createMotorDrawing(
+    root,
+    new Map<T.Material, DrawingPart>([
+      [can, "shell"],
+      [black, "shell"],
+      [steel, "steel"],
+      [copper, "coil"],
+      ...toothMaterials.map((material) => [material, "tooth"] as const),
+      ...magnets.map((magnet) => [magnet.material, "pole"] as const),
+    ]),
+    housing,
+  );
   return {
+    drawing,
     root,
     rotor,
     stator,
-    disposeOutlines() {
-      for (const edges of outlines.values()) edges.dispose();
-      outlineMaterial.dispose();
+    faceLabel(cameraAzimuth: number, rotorAngle: number) {
+      // The centre of the printed sector is 0.51 rad in the bell frame.
+      label.rotation.y = cameraAzimuth - rotorAngle - 0.51;
     },
-    /** Cut-away view: hide the can, reveal the stator. */
-    setOpen(value: boolean) {
-      open = value;
-      shell.visible = !value;
-      label.visible = !value;
-    },
-    update({ angle, currents, cameraAzimuth, glowFullScale = 15 }: MotorState) {
+    update({ angle, currents, cameraAzimuth, reveal, glowFullScale = 15 }: MotorState) {
       rotor.rotation.y = angle;
+      cutPlane.normal.set(-Math.sin(cameraAzimuth), 0, -Math.cos(cameraAzimuth));
+      cutPlane.constant = T.MathUtils.lerp(1.06, -0.27, reveal);
+      cutPlane.applyMatrix4(root.matrixWorld);
       for (const magnet of magnets) {
-        // In the cut-away, drop the magnets between the camera and the stator.
-        magnet.visible = !open || Math.cos(magnet.userData.azimuth + angle - cameraAzimuth) < 0.1;
+        const facing = Math.cos(magnet.userData.azimuth + angle - cameraAzimuth);
+        const fade = reveal * T.MathUtils.smoothstep(facing, -0.25, 0.85);
+        magnet.material.opacity = 1 - 0.83 * fade;
+        magnet.material.depthWrite = fade === 0;
       }
       toothFlux(currents).forEach((flux, k) => {
-        const material = coilMaterials[k]!;
+        const material = toothMaterials[k]!;
         material.emissive.copy(flux >= 0 ? NORTH : SOUTH);
-        material.emissiveIntensity = open ? Math.min(Math.abs(flux) / glowFullScale, 1.2) : 0;
+        material.emissiveIntensity = reveal * Math.min(Math.abs(flux) / glowFullScale, 1.2);
       });
     },
   };
