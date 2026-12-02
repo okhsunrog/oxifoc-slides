@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "vp run wasm:build && slidev --open=false",
     "build": "vp run wasm:build && slidev build",
+    "build:offline": "vp run wasm:build && OFFLINE=1 slidev build --router-mode hash --base ./ --out .offline-build && bun scripts/inline-offline.mjs .offline-build dist-offline",
     "export": "vp run wasm:build && slidev export",
     "presentation:export": "node scripts/export-presentation.mjs",
     "prepare": "vp config"

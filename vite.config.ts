@@ -28,6 +28,35 @@ function wasmHotRebuild(): Plugin {
   };
 }
 
+/**
+ * OFFLINE=1: one JS chunk, one CSS file and every asset (wasm included)
+ * inlined as a data URL, so scripts/inline-offline.mjs can fold the build into
+ * a single HTML file that opens from file://. Runs after Slidev's own config
+ * hook, whose manualChunks would otherwise conflict with codeSplitting: false.
+ */
+function offlineBundle(): Plugin {
+  return {
+    name: "offline-bundle",
+    apply: "build",
+    enforce: "post",
+    config(config) {
+      const output = config.build?.rollupOptions?.output;
+      if (output && !Array.isArray(output)) {
+        delete output.manualChunks;
+        delete output.chunkFileNames;
+      }
+      return {
+        build: {
+          assetsInlineLimit: () => true,
+          cssCodeSplit: false,
+          modulePreload: false,
+          rollupOptions: { output: { codeSplitting: false } },
+        },
+      };
+    },
+  };
+}
+
 // Slidev merges this file into its own Vite config.
 export default defineConfig({
   staged: {
@@ -56,6 +85,7 @@ export default defineConfig({
   plugins: [
     wasmHotRebuild(),
     interloquarium(),
+    ...(process.env.OFFLINE === "1" ? [offlineBundle()] : []),
   ],
   server: {
     watch: {

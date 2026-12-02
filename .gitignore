@@ -6,3 +6,5 @@ wasm/target
 wasm/pkg
 
 /presentation.json
+.offline-build
+dist-offline

@@ -7,6 +7,7 @@ const url = ref(import.meta.env.VITE_TALK_URL || repo);
 onMounted(() => {
   if (
     !import.meta.env.VITE_TALK_URL &&
+    location.protocol.startsWith("http") &&
     !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)
   )
     url.value = new URL(import.meta.env.BASE_URL, location.origin).href;

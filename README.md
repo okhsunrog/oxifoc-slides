@@ -44,6 +44,11 @@ The closing QR points to the deck on its serving host. A localhost rehearsal
 links to the slides repository. Set `VITE_TALK_URL` when building for a
 specific audience URL.
 
+`bun run build:offline` writes `dist-offline/oxifoc-slides.html`: the whole deck,
+wasm demo included, in one file that opens by double-click from `file://` with
+no network. Append `#/presenter/1` to its URL in a second window for the
+presenter view.
+
 For Interloquarium, open `http://localhost:3030/1?interloquarium=1` in the
 show tab during `vp run dev`. Run `vp run presentation:export` to generate
 `presentation.json`, then select that file in Interloquarium for cues and timing.
