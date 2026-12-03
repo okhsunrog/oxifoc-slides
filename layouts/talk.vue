@@ -130,6 +130,24 @@
   font-size: 22px;
   color: #cde0e9;
 }
+/* Two blocks in one place: a click hides the first and reveals the second. */
+.talk .swap {
+  display: grid;
+}
+.talk .swap > * {
+  grid-area: 1 / 1;
+}
+.talk .feedback {
+  margin-top: 14px;
+}
+.talk .feedback img {
+  display: block;
+  width: 150px;
+  height: 150px;
+}
+.talk .feedback p {
+  margin: 4px 0;
+}
 .board-gallery {
   display: grid;
   grid-template-columns: 1.76fr 1fr;
@@ -180,6 +198,5 @@ html .slidev-layout.talk .shiki span {
   bottom: auto;
   right: 25px;
   left: auto;
-  color: #426075;
 }
 </style>

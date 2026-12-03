@@ -115,7 +115,9 @@ const estTip = computed(() => tip(now.value?.estAngle ?? 0, 36));
 const hallSectors = Array.from({ length: 6 }, (_, i) => tip((i * Math.PI) / 3 + Math.PI / 6, 50));
 
 const fmt = (v: number | undefined, digits = 0) =>
-  v === undefined ? "–" : (Math.abs(v) < 10 ** -digits / 2 ? 0 : v).toFixed(digits);
+  v === undefined
+    ? "–"
+    : (Math.abs(v) < 10 ** -digits / 2 ? 0 : v).toFixed(digits).replace(".", ",").replace("-", "−");
 
 let cleanup = () => {};
 
@@ -142,26 +144,26 @@ onMounted(async () => {
     new StripChart(
       phasesCanvas.value!,
       [
-        { key: "ia", color: "#168b79" },
-        { key: "ib", color: "#cd8136" },
-        { key: "ic", color: "#7965bd" },
+        { key: "ia", color: "#3cc7ae" },
+        { key: "ib", color: "#f0a653" },
+        { key: "ic", color: "#a892f2" },
       ],
       2,
     ),
     new StripChart(
       dqCanvas.value!,
       [
-        { key: "iq", color: "#168b79" },
-        { key: "id", color: "#7965bd" },
-        { key: "targetIq", color: "#9aa7b2", dashed: true },
+        { key: "iq", color: "#3cc7ae" },
+        { key: "id", color: "#a892f2" },
+        { key: "targetIq", color: "#8fa6b8", dashed: true },
       ],
       2,
     ),
     new StripChart(
       speedCanvas.value!,
       [
-        { key: "targetRpm", color: "#9aa7b2", dashed: true },
-        { key: "rpm", color: "#426a9c" },
+        { key: "targetRpm", color: "#8fa6b8", dashed: true },
+        { key: "rpm", color: "#6cb8f5" },
       ],
       500,
     ),
@@ -241,7 +243,7 @@ onMounted(async () => {
   scene.add(motor.root);
   const ground = new T.Mesh(
     new T.PlaneGeometry(200, 200),
-    new T.ShadowMaterial({ color: 0x556678, opacity: 0.055 }),
+    new T.ShadowMaterial({ color: 0x00060d, opacity: 0.3 }),
   );
   ground.rotation.x = -Math.PI / 2;
   ground.position.y = -1.85;
@@ -511,7 +513,7 @@ onMounted(async () => {
       const physical = draftStyle === "solid" ? 1 : mix;
       chartFraming = framing;
       ground.visible = mix > 0;
-      ground.material.opacity = 0.055 * mix;
+      ground.material.opacity = 0.3 * mix;
       opening = progress;
       const spread = 1.27 * T.MathUtils.smoothstep(opening, 0, 0.85);
       const reveal = T.MathUtils.smoothstep(opening, 0.36, 1);
@@ -690,25 +692,25 @@ onBeforeUnmount(() => {
         <circle cx="60" cy="60" r="3" class="hub" />
       </svg>
       <div class="dial-legend">
-        <span class="k-true">θ ротора</span>
-        <span class="k-est">θ̂ {{ sensorless ? "наблюдатель" : "Холл" }}</span>
+        <span class="k-true">угол ротора</span>
+        <span class="k-est">оценка: {{ sensorless ? "наблюдатель" : "Холлы" }}</span>
         <span class="err">Δ {{ fmt(angleError, 1) }}°</span>
       </div>
     </div>
     <div v-show="showCharts" class="signals" :class="{ 'speed-loop': speedLoop }">
       <section v-show="!speedLoop">
         <h3>
-          Фазы · 18 мс <span class="key" style="--c: #168b79">A</span
-          ><span class="key" style="--c: #cd8136">B</span
-          ><span class="key" style="--c: #7965bd">C</span>
+          Фазы · 18 мс <span class="key" style="--c: #3cc7ae">A</span
+          ><span class="key" style="--c: #f0a653">B</span
+          ><span class="key" style="--c: #a892f2">C</span>
           <em>{{ fmt(now?.ia, 1) }} A</em>
         </h3>
         <canvas ref="phases" />
       </section>
       <section>
         <h3>
-          dq <span class="key" style="--c: #168b79">Iq</span
-          ><span class="key" style="--c: #7965bd">Id</span>
+          dq <span class="key" style="--c: #3cc7ae">Iq</span
+          ><span class="key" style="--c: #a892f2">Id</span>
           <span v-if="currentMode" class="key dashed">задание Iq</span>
           <em>{{ fmt(readout?.iq, 1) }} A</em>
         </h3>
@@ -716,9 +718,9 @@ onBeforeUnmount(() => {
       </section>
       <section>
         <h3>
-          Скорость <span class="key" style="--c: #426a9c">факт</span
+          Скорость <span class="key" style="--c: #6cb8f5">факт</span
           ><span v-if="!currentMode" class="key dashed">задание</span>
-          <em>{{ fmt(readout?.rpm) }} rpm</em>
+          <em>{{ fmt(readout?.rpm) }} об/мин</em>
         </h3>
         <canvas ref="speed" />
       </section>
@@ -733,10 +735,10 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .lab {
-  --ink: #152b40;
-  --muted: #50697f;
-  --line: #cbdbe8;
-  --accent: #1569a1;
+  --ink: #e6f2fb;
+  --muted: #9cb5c9;
+  --line: rgb(150 190 220 / 22%);
+  --accent: #5fc3ff;
   position: absolute;
   inset: 0;
   overflow: hidden;
@@ -749,7 +751,7 @@ onBeforeUnmount(() => {
   content: "";
   position: absolute;
   inset: 0;
-  background: radial-gradient(ellipse at 32% 45%, #fbfdff, #e9f1f8);
+  background: radial-gradient(ellipse at 32% 45%, #1b4a70, #071726 78%);
   opacity: var(--stage-light, 0);
 }
 header {
@@ -808,12 +810,12 @@ header p {
   height: 112px;
 }
 .ring {
-  fill: rgb(255 255 255 / 70%);
+  fill: rgb(9 27 43 / 72%);
   stroke: var(--line);
   stroke-width: 1.5;
 }
 .sector {
-  stroke: #e3e8ec;
+  stroke: rgb(150 190 220 / 18%);
   stroke-width: 1;
 }
 .true {
@@ -867,7 +869,7 @@ section {
   padding: 6px 8px 4px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: rgb(255 255 255 / 80%);
+  background: rgb(9 27 43 / 78%);
 }
 .signals.speed-loop {
   grid-template-rows: 1fr 1fr auto;
@@ -903,7 +905,7 @@ h3 em {
   background: var(--c);
 }
 .key.dashed::before {
-  --c: #8998a4;
+  --c: #8fa6b8;
   background: repeating-linear-gradient(90deg, var(--c) 0 3px, transparent 3px 5px);
 }
 canvas {

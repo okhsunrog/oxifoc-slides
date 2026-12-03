@@ -66,25 +66,25 @@ export class StripChart {
     const c = this.context;
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
     c.clearRect(0, 0, width, height);
-    const left = 30;
+    const left = 36;
     const right = width - 6;
     const top = 5;
     const bottom = height - 5;
     const middle = (top + bottom) / 2;
     const scale = (bottom - top) / (this.extent * 2);
 
-    c.font = '9px "IBM Plex Mono", ui-monospace, monospace';
+    c.font = '11px "IBM Plex Mono", ui-monospace, monospace';
     c.textAlign = "right";
     c.lineWidth = 1;
     for (let i = 0; i <= 4; i++) {
       const y = top + ((bottom - top) * i) / 4;
-      c.strokeStyle = i === 2 ? "#b9c4cd" : "#e4e9ed";
+      c.strokeStyle = i === 2 ? "rgb(170 200 225 / 38%)" : "rgb(170 200 225 / 12%)";
       c.beginPath();
       c.moveTo(left, y);
       c.lineTo(right, y);
       c.stroke();
       if (i % 2 === 0) {
-        c.fillStyle = "#7d8b97";
+        c.fillStyle = "#8ea7ba";
         c.fillText(String((1 - i / 2) * this.extent), left - 5, y + 3);
       }
     }
