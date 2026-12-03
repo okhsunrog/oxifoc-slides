@@ -95,6 +95,10 @@ const now = shallowRef<Sample>();
 /** The model between experiments: the dial and phase chart keep following it. */
 const liveNow = shallowRef<Sample>();
 const dialSample = computed(() => liveNow.value ?? now.value);
+/** Electrical turn of the drawn rotor relative to the model (speed-loop slow-down). */
+const dialOffset = ref(0);
+/** Pole pairs of the simulated Flipsky 5065 (wasm/src/sim.rs). */
+const POLE_PAIRS = 7;
 const speedReadout = shallowRef<Sample>();
 const readout = computed(() => (speedLoop.value ? speedReadout.value : now.value));
 const focHz = ref(0);
@@ -114,8 +118,8 @@ const angleError = computed(() =>
 );
 /** Unit-circle point for the dial (SVG y points down, so angles run CCW). */
 const tip = (rad: number, r: number) => ({ x: 60 + r * Math.cos(rad), y: 60 - r * Math.sin(rad) });
-const trueTip = computed(() => tip(dialSample.value?.elecAngle ?? 0, 44));
-const estTip = computed(() => tip(dialSample.value?.estAngle ?? 0, 36));
+const trueTip = computed(() => tip((dialSample.value?.elecAngle ?? 0) + dialOffset.value, 44));
+const estTip = computed(() => tip((dialSample.value?.estAngle ?? 0) + dialOffset.value, 36));
 const hallSectors = Array.from({ length: 6 }, (_, i) => tip((i * Math.PI) / 3 + Math.PI / 6, 50));
 
 const fmt = (v: number | undefined, digits = 0) =>
@@ -478,7 +482,7 @@ onMounted(async () => {
               sim.advance(focHz.value / 2, 0xffffffff);
               holdingChart = true;
             }
-            if (showCharts.value && !speedLoop.value) {
+            if (showCharts.value) {
               const batch: Sample[] = [];
               live = unpack(sim.advance(steps, PHASE_DECIMATION), batch) ?? live;
               phaseHistory.push(...batch);
@@ -584,6 +588,8 @@ onMounted(async () => {
         // Return smoothly to the physical angular reference on the following view.
         angleOffset = T.MathUtils.damp(angleOffset, 0, 4, wallDt);
       }
+      // The dial turns with the drawn rotor; the estimate keeps its true error.
+      dialOffset.value = speedLoop.value ? POLE_PAIRS * angleOffset : 0;
       motor.update({
         angle: s.mechAngle + angleOffset,
         currents: [s.ia, s.ib, s.ic],
@@ -700,7 +706,7 @@ onBeforeUnmount(() => {
       >{{ fmt(now.rpm, 0) }} об/мин · модель</output
     >
     <div v-if="failed" class="failed">{{ failed }}</div>
-    <div v-if="showCharts && !speedLoop" class="dial">
+    <div v-if="showCharts" class="dial">
       <svg viewBox="0 0 120 120" aria-label="Электрический угол: ротор и оценка">
         <circle cx="60" cy="60" r="50" class="ring" />
         <line
