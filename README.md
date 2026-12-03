@@ -44,6 +44,8 @@ The closing QR points to the deck on its serving host. A localhost rehearsal
 links to the slides repository. Set `VITE_TALK_URL` when building for a
 specific audience URL.
 
+The deck is published at <https://okhsunrog.github.io/oxifoc-slides/> by `.github/workflows/pages.yml` on every push to `main`; the offline single file is at `oxifoc-slides-offline.html` next to it.
+
 `bun run build:offline` writes `dist-offline/oxifoc-slides.html`: the whole deck,
 wasm demo included, in one file that opens by double-click from `file://` with
 no network. Append `#/presenter/1` to its URL in a second window for the
