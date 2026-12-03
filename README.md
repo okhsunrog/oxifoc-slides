@@ -34,7 +34,7 @@ cargo test --release --manifest-path wasm/Cargo.toml   # closed-loop tests
 For PDF export, install Chromium with `vpx playwright install chromium`, then run
 `vp run export`.
 
-Advance with the presentation remote or `PageDown`. The 30-minute RustCon talk occupies slides 1–40. Slide 40 keeps the slides and feedback QR codes on screen for questions. Speaker notes include rehearsal times. Slide 28 drops the command link and lets the firmware deadman stop the motor. The demo on slide 31 opens on the
+Advance with the presentation remote or `PageDown`. The 30-minute RustCon talk occupies slides 1–40. Slide 40 keeps the slides and feedback QR codes on screen for questions. Speaker notes include rehearsal times. Slide 29 drops the command link and lets the firmware deadman stop the motor. The demo on slide 32 opens on the
 assembled motor, then each click reveals the cutaway, runs a velocity-control
 transient, runs a current-control transient, then disconnects the Hall inputs and uses the back-EMF observer. The graphs hold the result
 until the next click. The next slide returns the motor to the background.

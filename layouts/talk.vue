@@ -17,6 +17,10 @@
 .talk-copy {
   width: 62%;
 }
+/* Code and diagram slides: the motor behind them stays faint. */
+.wide .talk-copy {
+  width: 76%;
+}
 .talk h1 {
   font-size: 45px;
   line-height: 1.06;
@@ -102,9 +106,9 @@
   font-weight: 500;
 }
 .talk pre {
-  font-size: 19px !important;
-  line-height: 1.4 !important;
-  padding: 13px 16px !important;
+  font-size: 15px !important;
+  line-height: 1.38 !important;
+  padding: 11px 14px !important;
 }
 .talk .paired {
   display: flex;
