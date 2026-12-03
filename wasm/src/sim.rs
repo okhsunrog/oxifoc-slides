@@ -231,7 +231,18 @@ impl Sim {
             DT,
         );
         driver.set_current_limits(CurrentLimits::from_max_current(MAX_CURRENT_A));
-        driver.set_velocity_config(VelocityLoopConfig::default());
+        // The core's default PI is deliberately soft for an untuned motor.
+        // On this plant (Kt·pp/J ≈ 537 el rad/s² per A) it gives ζ ≈ 0.26:
+        // ±40% swings after every load or setpoint step, and the observer's
+        // angle lag during those swings nearly destabilizes the loop. Tuned
+        // for this inertia like a per-motor firmware config: ζ ≈ 1.3, and a
+        // ramp that reaches a 1000-rpm step within half a second.
+        driver.set_velocity_config(VelocityLoopConfig {
+            kp: 0.06,
+            ki: 0.3,
+            accel_limit: 1500.0,
+            ..VelocityLoopConfig::default()
+        });
         driver.set_actuation_delay(params.actuation_delay);
 
         let mut sim = Self {
@@ -286,6 +297,16 @@ impl Sim {
             self.driver.acknowledge_failsafe();
         }
         self.driver.note_command_tick(self.now());
+    }
+
+    /// Commutation tracker ωn (rad/s) over the observer angle; 0 turns it off.
+    pub fn set_phase_tracker(&mut self, omega_n: f32) {
+        self.driver.phase_mut().set_phase_tracker(omega_n, 1.2);
+    }
+
+    /// Outer velocity PI for this plant (the firmware stores it per motor).
+    pub fn set_velocity_config(&mut self, config: VelocityLoopConfig) {
+        self.driver.set_velocity_config(config);
     }
 
     pub fn source(&self) -> AngleSource {
@@ -573,6 +594,39 @@ mod tests {
             assert!(s.rpm.abs() < 30.0, "{source:?}: rpm {}", s.rpm);
             assert_eq!(sim.driver.mode(), ControlMode::Brake, "{source:?}");
         }
+    }
+
+    /// Slide 32, last click: velocity steps and a load step on the observer.
+    #[test]
+    fn sensorless_velocity_rides_setpoint_and_load_steps() {
+        let mut sim = Sim::new(flipsky_5065(), AngleSource::Hall);
+        sim.set_target_rpm(700.0);
+        run(&mut sim, 3.0);
+        sim.set_source(AngleSource::Sensorless);
+        sim.set_target_rpm(1700.0);
+        run(&mut sim, 1.2);
+        sim.set_load(0.2);
+        run(&mut sim, 0.5);
+        let loaded = sim.sample();
+        assert!((loaded.rpm - 1700.0).abs() < 30.0, "rpm {}", loaded.rpm);
+        assert!(
+            angle_error(&loaded) < 0.05,
+            "angle err {}",
+            angle_error(&loaded)
+        );
+        sim.set_load(0.0);
+        sim.set_target_rpm(700.0);
+        let mut lowest = f32::MAX;
+        for _ in 0..20 {
+            run(&mut sim, 0.05);
+            lowest = lowest.min(sim.sample().rpm);
+        }
+        assert!(lowest > 500.0, "undershoot to {lowest} rpm");
+        assert!(
+            (sim.sample().rpm - 700.0).abs() < 30.0,
+            "rpm {}",
+            sim.sample().rpm
+        );
     }
 
     #[test]
