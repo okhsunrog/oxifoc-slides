@@ -28,6 +28,7 @@ const VELOCITY_RPM = [700, 1700, 1700, 700];
 const VELOCITY_LOAD_NM = [0, 0, 0.2, 0];
 const CURRENT_IQ = [2, 5, -4, 2];
 const CURRENT_LOAD_NM = 0.05;
+const HOLD_LOAD_NM = 0.05;
 /** Aim for about this many points per chart window. */
 const CHART_POINTS = 800;
 const PHASE_WINDOW_S = 0.018;
@@ -91,6 +92,9 @@ const pose = computed({
 let previewMotion = false;
 
 const now = shallowRef<Sample>();
+/** The model between experiments: the dial and phase chart keep following it. */
+const liveNow = shallowRef<Sample>();
+const dialSample = computed(() => liveNow.value ?? now.value);
 const speedReadout = shallowRef<Sample>();
 const readout = computed(() => (speedLoop.value ? speedReadout.value : now.value));
 const focHz = ref(0);
@@ -106,12 +110,12 @@ let disposed = false;
 const deg = (rad: number) => (rad * 180) / Math.PI;
 const wrap = (rad: number) => Math.atan2(Math.sin(rad), Math.cos(rad));
 const angleError = computed(() =>
-  now.value ? deg(wrap(now.value.estAngle - now.value.elecAngle)) : 0,
+  dialSample.value ? deg(wrap(dialSample.value.estAngle - dialSample.value.elecAngle)) : 0,
 );
 /** Unit-circle point for the dial (SVG y points down, so angles run CCW). */
 const tip = (rad: number, r: number) => ({ x: 60 + r * Math.cos(rad), y: 60 - r * Math.sin(rad) });
-const trueTip = computed(() => tip(now.value?.elecAngle ?? 0, 44));
-const estTip = computed(() => tip(now.value?.estAngle ?? 0, 36));
+const trueTip = computed(() => tip(dialSample.value?.elecAngle ?? 0, 44));
+const estTip = computed(() => tip(dialSample.value?.estAngle ?? 0, 36));
 const hallSectors = Array.from({ length: 6 }, (_, i) => tip((i * Math.PI) / 3 + Math.PI / 6, 50));
 
 const fmt = (v: number | undefined, digits = 0) =>
@@ -371,6 +375,7 @@ onMounted(async () => {
       command = -1;
       history.length = 0;
       phaseHistory.length = 0;
+      liveNow.value = undefined;
       pendingSteps = 0;
       previous = undefined;
       if (!props.linkLost) applyCommand();
@@ -397,6 +402,7 @@ onMounted(async () => {
 
   let renderedSample: Sample | undefined;
   let chartSample: Sample | undefined;
+  let liveChartSample: Sample | undefined;
   let renderedChartTick = -1;
   let nextReadoutAt = 0;
   const frame = (wallTime: number) => {
@@ -463,12 +469,27 @@ onMounted(async () => {
             live = now.value;
           } else {
             if (showCharts.value && !holdingChart) {
-              sim.setLoad(0);
+              // A light load keeps the phase currents visible while the
+              // rotor turns slowly between experiments.
+              sim.setLoad(HOLD_LOAD_NM);
               sim.setTargetRpm(AMBIENT_MODEL_RPM);
+              // Settle the velocity loop on the new load at full speed: in slow
+              // motion that would take minutes of the talk.
+              sim.advance(focHz.value / 2, 0xffffffff);
               holdingChart = true;
             }
-            sim.advance(steps, 0xffffffff);
-            live = unpack(sim.sample(), []);
+            if (showCharts.value && !speedLoop.value) {
+              const batch: Sample[] = [];
+              live = unpack(sim.advance(steps, PHASE_DECIMATION), batch) ?? live;
+              phaseHistory.push(...batch);
+              const capacity = Math.ceil((PHASE_WINDOW_S * focHz.value) / PHASE_DECIMATION) + 1;
+              if (phaseHistory.length > capacity)
+                phaseHistory.splice(0, phaseHistory.length - capacity);
+              liveNow.value = live;
+            } else {
+              sim.advance(steps, 0xffffffff);
+              live = unpack(sim.sample(), []);
+            }
             if (props.linkLost) now.value = live;
           }
         }
@@ -583,14 +604,18 @@ onMounted(async () => {
     if (
       showCharts.value &&
       s &&
-      (chartsDirty || (now.value !== chartSample && chartTick !== renderedChartTick))
+      (chartsDirty ||
+        ((now.value !== chartSample || liveNow.value !== liveChartSample) &&
+          chartTick !== renderedChartTick))
     ) {
       const windowEnd = history[0]!.time + CHART_WINDOW_S;
-      if (!speedLoop.value) charts[0]!.draw(phaseHistory, now.value!.time, PHASE_WINDOW_S);
+      if (!speedLoop.value)
+        charts[0]!.draw(phaseHistory, (liveNow.value ?? now.value)!.time, PHASE_WINDOW_S);
       charts[1]!.draw(history, windowEnd, CHART_WINDOW_S, speedLoop.value ? 15 : undefined);
       charts[2]!.draw(history, windowEnd, CHART_WINDOW_S, speedLoop.value ? 2500 : undefined);
       chartsDirty = false;
       chartSample = now.value;
+      liveChartSample = liveNow.value;
     }
     if (
       speedLoop.value &&
@@ -703,7 +728,7 @@ onBeforeUnmount(() => {
           Фазы · 18 мс <span class="key" style="--c: #3cc7ae">A</span
           ><span class="key" style="--c: #f0a653">B</span
           ><span class="key" style="--c: #a892f2">C</span>
-          <em>{{ fmt(now?.ia, 1) }} A</em>
+          <em>{{ fmt(dialSample?.ia, 1) }} A</em>
         </h3>
         <canvas ref="phases" />
       </section>
