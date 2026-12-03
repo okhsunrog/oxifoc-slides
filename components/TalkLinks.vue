@@ -1,25 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
 import { renderSVG } from "uqr";
 
-const repo = "https://github.com/okhsunrog/oxifoc-slides";
-const url = ref(import.meta.env.VITE_TALK_URL || repo);
-onMounted(() => {
-  if (
-    !import.meta.env.VITE_TALK_URL &&
-    location.protocol.startsWith("http") &&
-    !["localhost", "127.0.0.1", "[::1]"].includes(location.hostname)
-  )
-    url.value = new URL(import.meta.env.BASE_URL, location.origin).href;
-});
-const code = computed(() => renderSVG(url.value, { border: 4, pixelSize: 4 }));
+/** The QR code always points to the firmware repository. */
+const repo = "https://github.com/okhsunrog/oxifoc";
+const slides = "https://okhsunrog.github.io/oxifoc-slides/";
+const code = renderSVG(repo, { border: 4, pixelSize: 4 });
 </script>
 <template>
   <div class="paired">
-    <a class="qr" :href="url" aria-label="Слайды" v-html="code" />
+    <a class="qr" :href="repo" aria-label="Репозиторий oxifoc" v-html="code" />
     <div>
-      <p><a :href="url">{{ url === repo ? "Исходники слайдов" : "Открыть слайды" }}</a></p>
-      <p><a href="https://github.com/okhsunrog/oxifoc">github.com/okhsunrog/oxifoc</a></p>
+      <p><a :href="repo">github.com/okhsunrog/oxifoc</a></p>
+      <p><a :href="slides">Слайды: okhsunrog.github.io/oxifoc-slides</a></p>
     </div>
   </div>
 </template>
